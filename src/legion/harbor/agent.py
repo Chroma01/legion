@@ -44,7 +44,7 @@ from harbor.agents.installed.pi import Pi
 from harbor.models.agent.context import AgentContext
 from harbor.utils.trajectory_utils import load_model_usage_from_trajectory
 
-from legion.latency import MISSING_SESSIONS
+from legion.latency import CODEX_ROLLOUT, MISSING_SESSIONS
 from legion.models import DEFAULT_PI_MAX_TOKENS, OUTPUT_MARGIN_TOKENS, TokenUsage
 from legion.worker.adapters.base import AdapterEvent, pi_tokens, transient_error
 from legion.world.protocol import TOKEN_HEADER
@@ -58,6 +58,7 @@ from .harnesses.pi import (
     terminal_pi_error,
 )
 from .results import open_agent_file, read_agent_text, safe_error
+from .workspace_snapshots import WorkspaceSnapshots
 
 PROBE = 60  # seconds between idle probes (`exec true`); also hf-sandbox activity
 MAX_ERRORS = 3  # failed turns in a row before the Trial ends
@@ -120,6 +121,7 @@ class Channel:
     # before that turn's budget is read: the prompts sent so far are that turn's, later ones
     # the next turn's (the worker binds their prompt IDs and loop kind here).
     take: Callable[[], None] | None = None
+    snapshots: WorkspaceSnapshots | None = None
 
 
 def _events(path):
@@ -397,6 +399,8 @@ class TurnServer:
                 if ch.restore:
                     with suppress(Exception):
                         self._trial_usage_start = await self._session_positions(environment)
+            if ch.snapshots is not None:
+                ch.snapshots.start(environment)
             ch.ready.set()
             errors = 0
             check = ch.restore  # until a turn runs on the restored sessions
@@ -429,6 +433,11 @@ class TurnServer:
             if check and re.search(r"\b(400|413|422)\b", ended.error or ""):
                 ch.restore_error = f"{self.why} on the restored sessions: {ended.error}"[:500]
         finally:
+            if self.channel.snapshots is not None:
+                if asyncio.current_task().cancelling():
+                    await self.channel.snapshots.cancel()
+                else:
+                    await self.channel.snapshots.finish(environment)
             self._env = None
 
     async def _next_prompt(self, environment, deadline):
@@ -744,7 +753,7 @@ class LegionPi(TurnServer, Pi):
 
 class LegionCodex(TurnServer, Codex):
     SESSIONS = Path("sessions")  # Harbor copies $CODEX_HOME/sessions here after each call
-    SESSION_GLOB = "**/rollout-*.jsonl"
+    SESSION_GLOB = CODEX_ROLLOUT
     OUTPUT = Codex._OUTPUT_FILENAME
     PROCESS = "codex exec"
 
