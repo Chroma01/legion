@@ -13,7 +13,8 @@ resources' exports, at exit, to `<dir>/<swarm>/<worker id>/resources/`. Whatever
 machine (a closed Trial in the agent's synced harness home, the exports pushed to
 `<swarm>/_workers/<worker id>/resources/` in the bucket after a drain) is read without following
 links and written with every secret the worker holds replaced (secret_values, scrub). Each worker launch also keeps an `IncarnationRecord`
-there (and in a local run's `agents/_harbor/`), which legion.results reads.
+there (and in a local run's `agents/_harbor/`), which legion.results reads. Local board SQLite
+checkpoints are an exception: they contain unscrubbed posts and credential hashes.
 
 Each agent is added to the resources as its Trial starts and removed when it leaves (another
 worker of the type, a spawned agent and a re-assigned one alike), and the resources' events for
@@ -289,6 +290,7 @@ class HarborHost:
                  controller: Callable[[str, str, dict], Awaitable[Any]] | None = None,
                  capped: Callable[[str], bool] | None = None,
                  repo_checkpoint: RepoCheckpoint | None = None,
+                 board_checkpoint: RepoCheckpoint | None = None,
                  snapshot_checkpoint: RepoCheckpoint | None = None) -> None:
         self.root = Path(root)  # bundle, sources, resource state and exports
         self.emit = emit  # (agent, {"resource", "kind", "data"}): a resource's event
@@ -298,6 +300,7 @@ class HarborHost:
         self.controller = controller
         self.capped = capped  # the worker's: an agent's cost reached loop.while.agent_usd
         self.repo_checkpoint = repo_checkpoint
+        self.board_checkpoint = board_checkpoint
         self.snapshot_checkpoint = snapshot_checkpoint
         self.snapshot_files: set[str] = set()
         self.resources: Any = None  # legion.harbor Resources, started; None until prepared
@@ -385,6 +388,11 @@ class HarborHost:
                         provider.capped = self.capped
             if (repository := resources.providers.get("local_repo")) is not None:
                 repository.checkpoint_store = self.repo_checkpoint
+            if ((board := resources.providers.get("message_board")) is not None
+                    and not board.options.space_id and not board.options.url):
+                board.checkpoint_store = self.board_checkpoint
+                if self.board_checkpoint is None and self.repo_checkpoint is not None:
+                    log.warning("Local board checkpointing needs LEGION_RUN_ID; use legion launch")
             try:
                 await resources.start()
             except BaseException:
@@ -404,6 +412,10 @@ class HarborHost:
             except OSError as exc:
                 log.warning("Snapshot task metadata not recorded (%s)", type(exc).__name__)
         await asyncio.shield(self._probe_pull)  # the image is there for the first Trial's probe
+
+    async def checkpoint_board(self, timeout: float) -> None:
+        if self.resources is not None and (board := self.resources.providers.get("message_board")):
+            await board.checkpoint(timeout=timeout)
 
     async def close(self, store: Any = None, prefix: str = "") -> None:
         """Export and stop the resources (the worker exits); the exports go to the results
