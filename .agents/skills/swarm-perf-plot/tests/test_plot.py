@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
@@ -16,7 +17,6 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.collections import PolyCollection
 from matplotlib.container import ErrorbarContainer
-from matplotlib.text import Text
 from typer.testing import CliRunner
 
 from legion import comparison, evidence
@@ -108,7 +108,7 @@ def test_duplicate_k_rejected_but_nonmonotonic_budgets_are_measured(document):
     assert [p['tokens'] for p in curves['vote']] == [400, 400, 800]
     assert curves['pass'][-1]['tokens'] == 150
     fig = plot.make_figure(document, title='Nonmonotonic budgets', subtitle='Benchmark')
-    assert 'Pass@8' in [t.get_text() for t in fig.axes[0].texts]
+    assert 'Pass@k' in [t.get_text() for t in fig.legends[0].texts]
     plt.close(fig)
 
 
@@ -179,7 +179,7 @@ def test_serial_pool_uses_real_results_votes(tmp_path):
 
 
 @pytest.mark.parametrize(('pass_score', 'vote_score'), [(0.86, 0.85), (1.0, 1.0)])
-def test_render_hero_and_endpoint_labels(document, pass_score, vote_score):
+def test_render_legend_and_hero(document, pass_score, vote_score):
     for arm in document['arms'].values():
         arm['accuracy']['mean'] = .5
         arm['accuracy']['ci95'] = [.45, .55]
@@ -188,7 +188,7 @@ def test_render_hero_and_endpoint_labels(document, pass_score, vote_score):
     for name, value in [('A Pass@8', pass_score), ('A Vote@8', vote_score)]:
         document['arms'][name]['accuracy']['ci95'] = [value - .05, min(1, value + .05)]
     fig = plot.make_figure(document, title='A measured comparison', subtitle='Same checkpoint',
-                           serial_label='Serial solo S4')
+                           serial_label='Serial Solo S4')
     ax, bx = fig.axes
     fig.canvas.draw()
     measurements = [c for c in ax.containers if isinstance(c, ErrorbarContainer)]
@@ -200,53 +200,76 @@ def test_render_hero_and_endpoint_labels(document, pass_score, vote_score):
     assert vote.get_xdata()[0] == best.get_xdata()[0] == 400
     assert vote.get_transform().transform((400, vote_score * 100))[0] != best.get_transform().transform((400, pass_score * 100))[0]
     assert all(line.get_linestyle() in ('None', '--') for line in ax.lines)
-    assert len(ax.texts) == 10
-    boxes = [Text.get_window_extent(text, fig.canvas.get_renderer()) for text in ax.texts]
-    assert not any(a.overlaps(b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
-    for label in ax.texts:
-        if (label.xyann[0] ** 2 + label.xyann[1] ** 2) ** .5 > 24:
-            assert label.arrow_patch is not None
+    assert not ax.texts
+    assert [t.get_text() for t in bx.texts] == ['← Faster, higher accuracy ↑']
+    cue = bx.texts[0].get_window_extent(fig.canvas.get_renderer())
+    point_tops = [bx.transData.transform(c.get_offsets()[0])[1] + math.sqrt(c.get_sizes()[0]) / 2 * fig.dpi / 72
+                  for c in bx.collections]
+    assert cue.y0 > max(point_tops)
     reference = next(line for line in ax.lines if line.get_linestyle() == '--')
     assert list(reference.get_xdata()) == [410, 410]
     team = measurements[-1].lines[0]
     assert team.get_transform().transform((410, 50))[0] == pytest.approx(ax.transData.transform((410, 50))[0])
     assert ax.get_ylim()[0] < 45 and ax.get_ylim()[1] > 100 * pass_score
     top = ax.child_axes[0]
-    assert top.get_xlabel() == 'Compute budget (× S1)'
+    assert top.get_xlabel() == 'Compute budget (× Solo)'
     ticks = [tick.get_text() for tick in top.get_xticklabels()]
     assert ticks[:5] == ['1×', '2×', '4×', '6×', '8×']
-    pass_label = next(t for t in ax.texts if t.get_text() == 'Pass@8')
-    vote_label = next(t for t in ax.texts if t.get_text() == 'Vote@8')
-    pass_box = Text.get_window_extent(pass_label, fig.canvas.get_renderer())
-    vote_box = Text.get_window_extent(vote_label, fig.canvas.get_renderer())
-    assert not pass_box.overlaps(vote_box)
-    assert pass_box.y1 <= ax.get_window_extent().y1
     team_rays = [line for line in bx.lines if line.get_color() == plot.COLORS['team']]
     assert team_rays and team_rays[0].get_zorder() > max(line.get_zorder() for line in bx.lines
                                                          if line.get_color() != plot.COLORS['team'])
     assert len(bx.collections) == 4
     assert all(t.get_position()[1] > .8 for t in fig.texts)
-    assert 'Serial solo S4' in [text.get_text() for text in fig.legends[0].texts]
+    assert 'Serial Solo S4' in [text.get_text() for text in fig.legends[0].texts]
     legend = dict(zip((t.get_text() for t in fig.legends[0].texts), fig.legends[0].legend_handles, strict=True))
-    assert legend['Majority vote (Vote@k)'].get_marker() == '^'
-    assert legend['Best of n (Pass@k)'].get_marker() == 's'
-    assert legend['Best of n (Pass@k)'].get_markerfacecolor() == 'white'
+    assert list(legend) == ['Solo', 'Serial Solo S4', 'Vote@k', 'Select@4', 'Pass@k', 'Team@4']
+    assert legend['Vote@k'].get_marker() == '^'
+    assert legend['Pass@k'].get_marker() == 's'
+    assert legend['Pass@k'].get_markerfacecolor() == 'white'
     plt.close(fig)
 
 
 
-@pytest.mark.parametrize(('point_score', 'curve_score', 'expect_top'), [(.2, .95, True), (.8, .05, False)])
-def test_labels_choose_band_away_from_points(document, point_score, curve_score, expect_top):
+def test_top_headroom_clears_highest_latency_marker(document):
     for arm in document['arms'].values():
-        arm['accuracy']['mean'] = point_score
+        arm['accuracy']['mean'] = 0
         arm['accuracy']['ci95'] = None
-    document['arms']['A Pass@8']['accuracy']['mean'] = curve_score
+    document['arms']['Team@4']['accuracy']['mean'] = 1
     fig = plot.make_figure(document, title='Comparison', subtitle='Benchmark')
-    labels = [t for t in fig.axes[1].texts if hasattr(t, 'xyann')]
-    assert len(labels) == 4
-    assert all((t.xyann[1] > .5) == expect_top for t in labels)
+    ax, bx = fig.axes
+    fig.canvas.draw()
+    cue_bottom = bx.texts[0].get_window_extent(fig.canvas.get_renderer()).y0
+    for marker in bx.collections:
+        center = bx.transData.transform(marker.get_offsets()[0])[1]
+        top = center + math.sqrt(marker.get_sizes()[0]) / 2 * fig.dpi / 72
+        assert cue_bottom > top
+    assert ax.get_ylim()[0] == pytest.approx(-5)
     plt.close(fig)
 
+
+@pytest.mark.parametrize('single_kind', ['Vote', 'Pass'])
+def test_single_and_multiple_series_sizes_in_legend(document, single_kind):
+    for size in (2, 8):
+        del document['arms'][f'A {single_kind}@{size}']
+    fig = plot.make_figure(document, title='Comparison', subtitle='Benchmark')
+    labels = [t.get_text() for t in fig.legends[0].texts]
+    vote = 'Vote@4' if single_kind == 'Vote' else 'Vote@k'
+    passed = 'Pass@4' if single_kind == 'Pass' else 'Pass@k'
+    assert labels == ['Solo', 'Serial Solo', vote, 'Select@4', passed, 'Team@4']
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('omitted', [(), ('serial', 'select'), ('vote', 'pass'),
+                                      ('serial', 'vote', 'select', 'pass')])
+def test_legend_order_omits_missing_arms(document, omitted):
+    for name, arm in list(document['arms'].items()):
+        if arm['kind'] in omitted:
+            del document['arms'][name]
+    fig = plot.make_figure(document, title='Comparison', subtitle='Benchmark')
+    ordered = [('solo', 'Solo'), ('serial', 'Serial Solo'), ('vote', 'Vote@k'),
+               ('select', 'Select@4'), ('pass', 'Pass@k'), ('team', 'Team@4')]
+    assert [t.get_text() for t in fig.legends[0].texts] == [label for kind, label in ordered if kind not in omitted]
+    plt.close(fig)
 
 
 def test_interval_can_exclude_estimate(document):
@@ -266,7 +289,7 @@ def test_invalid_score_interval_is_rejected(document):
 
 @pytest.mark.parametrize('max_k', [16, 32])
 @pytest.mark.parametrize('half_width', [.04, .08])
-def test_dense_ladders_render_with_essential_labels(tmp_path, max_k, half_width):
+def test_dense_ladders_render_without_point_annotations(tmp_path, max_k, half_width):
     pooled_rows = [row for k in range(1, max_k + 1) for row in rows('parallel', k, k * 100, label='A')]
     pooled = export_summary(tmp_path / 'pooled', pooled_rows)
     team = export_summary(tmp_path / 'team', rows('team', 4, 410))
@@ -279,15 +302,12 @@ def test_dense_ladders_render_with_essential_labels(tmp_path, max_k, half_width)
     fig = plot.make_figure(data, title='Dense comparison', subtitle='Benchmark')
     ax = fig.axes[0]
     fig.canvas.draw()
-    names = {t.get_text() for t in ax.texts}
-    assert {'S1', 'Team of 4', 'Select@4', 'Serial solo', f'Vote@{max_k}', f'Pass@{max_k}'} <= names
-    boxes = [Text.get_window_extent(t, fig.canvas.get_renderer()) for t in ax.texts]
-    assert not any(a.overlaps(b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
-    assert all(t.arrow_patch is not None for t in ax.texts)
+    assert not ax.texts
+    assert [t.get_text() for t in fig.axes[1].texts] == ['← Faster, higher accuracy ↑']
+    assert [t.get_text() for t in fig.legends[0].texts] == [
+        'Solo', 'Serial Solo', 'Vote@k', 'Select@4', 'Pass@k', 'Team@4']
     assert len([c for c in ax.containers if isinstance(c, ErrorbarContainer)]) == 2 * (max_k - 1) + 4
-    for label in ax.texts:
-        if (label.xyann[0] ** 2 + label.xyann[1] ** 2) ** .5 > 24:
-            assert label.arrow_patch is not None
+    assert ax.get_ylim()[1] > (0.5 + half_width) * 100
     plt.close(fig)
 
 def test_reward_cli_file_and_stdin_without_legion(tmp_path):
@@ -303,7 +323,7 @@ def test_reward_cli_file_and_stdin_without_legion(tmp_path):
         launcher = "import runpy,sys; sys.modules['legion']=None; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
         args = [sys.executable, '-c', launcher, str(SCRIPT), input_name, '--out', str(out),
                 '--title', 'Reward comparison', '--subtitle', 'Same weights',
-                '--select', 'Select@4', '--serial', 'serial', '--serial-label', 'Serial solo S4']
+                '--select', 'Select@4', '--serial', 'serial', '--serial-label', 'Serial Solo S4']
         result = subprocess.run(args, check=False, input=payload if input_name == '-' else None,
                                 text=True, capture_output=True, env=env)
         assert result.returncode == 0, result.stderr
