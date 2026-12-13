@@ -30,10 +30,13 @@ from huggingface_hub import HfApi
 import legion
 from legion import evidence, export, results
 from legion.buckets import bucket_url, resolve_bucket_id, validate_bucket_id
+from legion.hub_retry import BucketBudget, bucket_budget
 from legion.specrender import read_env_file
 from legion.worker.sync import HubBucketStore
 
 DEFAULT = "legion-evals"  # the bucket's name under HF_TOKEN's account, without --hub_bucket_id
+EXPORT_BUCKET_TIMEOUT = 3600.0  # control-plane budget per exported leaf
+EXPORT_BUCKET_REQUEST_TIMEOUT = 120.0  # cap a single control-plane request
 REVISION = "main"  # the path's revision when the spec pins none (`inference.revision`; metadata: null)
 UNSETTLED = export.UNSETTLED | {"pending"}  # a sweep cell's status before it has an outcome
 
@@ -451,8 +454,9 @@ def track(sources: list[export.Source], out: Path, rows: list[dict], secrets: ex
                 continue
             if dirty := [p.name for p in local.iterdir() if keep.scrubber.found(p)]:
                 raise ValueError(f"{leaf}: secrets remain in {dirty}, not tracked")
-            store.upload([(p, f"{leaf}/{r}") for p, r in files] + [
-                (local / f, f"{leaf}/{f}") for f in ("index.jsonl", "manifest.json")])
+            with bucket_budget(BucketBudget(EXPORT_BUCKET_TIMEOUT, request_timeout=EXPORT_BUCKET_REQUEST_TIMEOUT)):
+                store.upload([(p, f"{leaf}/{r}") for p, r in files] + [
+                    (local / f, f"{leaf}/{f}") for f in ("index.jsonl", "manifest.json")])
             store.upload([(local / "summary.json", f"{leaf}/summary.json")])  # complete
             yield f"tracked: {url}/{leaf}"
     _private(store)  # made public meanwhile
