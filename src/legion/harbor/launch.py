@@ -15,6 +15,8 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
 
+from harbor.models.task.config import NetworkMode, VerifierEnvironmentMode
+from harbor.models.task.verifier_mode import resolve_step_verifier_mode, resolve_task_verifier_mode
 from harbor.models.trial.config import (
     AgentConfig,
     EnvironmentConfig,
@@ -22,7 +24,8 @@ from harbor.models.trial.config import (
     TrialConfig,
     VerifierConfig,
 )
-from harbor.trial.trial import Trial
+from harbor.trial.network_policy import resolve_verifier_phase_policy
+from harbor.trial.trial import Trial as HarborTrial
 
 from legion.models import NO_KEY_ENV, loopback_url, wire_api_format
 from legion.registry import load
@@ -38,7 +41,7 @@ from .config import (
     api_format,
     reasoning_effort,
 )
-from .envs import ENVIRONMENTS
+from .envs import ENVIRONMENTS, HFSandbox
 from .harnesses.pi import attach_pi_setup, terminal_pi_error
 from .instructions import build_agent_instructions
 from .networking import TrialNetworks
@@ -46,8 +49,53 @@ from .resources import Resources, for_backend
 from .results import now, safe_error, write_json
 from .sources import download_task, resolve_task
 from .tools.bundle import build_tool_bundle
-from .tools.setup import TOOLS_MANIFEST, attach_tool_setup
+from .tools.setup import attach_tool_setup, tools_root
 from .verifier import VERIFIER, scrub_trial, secret_values, shielded
+
+
+class Trial(HarborTrial):
+    """Set up static HF Sandbox policies after resource binding and before Harbor validation."""
+
+    @staticmethod
+    async def _load_task(config: TrialConfig):
+        task, download = await HarborTrial._load_task(config)
+        if config.environment.type != "hf-sandbox":
+            return task, download
+
+        sections = [task.config, *(task.config.steps or [])]
+        for section in sections:
+            for phase in ("agent", "verifier"):
+                if not HFSandbox.supports_user(getattr(section, phase).user):
+                    prefix = "" if section is task.config else "steps."
+                    raise ValueError(
+                        f"HF Sandbox cannot switch users. Remove task.toml [{prefix}{phase}] user "
+                        "or choose a backend that supports separate accounts."
+                    )
+
+        baseline = task.config.environment
+        # A separate verifier gets a fresh sandbox. Resolve its phase policy at
+        # creation, before adding agent hosts. Preserve explicit verifier environments.
+        if task.config.verifier.environment is None:
+            for step in [None, *(task.config.steps or [])]:
+                verifier = step.verifier if step else task.config.verifier
+                mode = (resolve_step_verifier_mode(task.config, step) if step
+                        else resolve_task_verifier_mode(task.config))
+                if mode != VerifierEnvironmentMode.SEPARATE or verifier.environment is not None:
+                    continue
+                policy = resolve_verifier_phase_policy(
+                    task.config, step, baseline=baseline.resolve_baseline())
+                # Harbor inherits the task image but skips uploading tests if an
+                # explicit verifier image implies that the tests are bundled.
+                verifier.environment = baseline.model_copy(update={
+                    "docker_image": None, "network_mode": policy.network_mode,
+                    "allowed_hosts": policy.allowed_hosts,
+                })
+
+        if baseline.network_mode == NetworkMode.ALLOWLIST:
+            # Only extend an explicit allowlist with Legion's inference and resource hosts.
+            config.environment.extra_allowed_hosts = list(dict.fromkeys([
+                *config.environment.extra_allowed_hosts, *config.agent.extra_allowed_hosts]))
+        return task, download
 
 
 def environment_config(config):
@@ -122,7 +170,8 @@ def build_trial_config(
         trial_name=f"{run_dir.name}-{name}",
         trials_dir=run_dir / "trials",
         agent=AgentConfig(
-            name=config.harness,
+            name=None if pi else config.harness,
+            import_path="legion.harbor.harnesses.pi:ImagePi" if pi else None,
             override_timeout_sec=config.limits.agent_timeout_seconds,
             # the id as the servers take it (`<model>:<provider>` on the router), unparsed
             model_name=inference.request_model(config.model),
@@ -133,7 +182,7 @@ def build_trial_config(
             env={
                 **harness.mask,
                 key_name: api_key,
-                "LEGION_TOOLS_MANIFEST": TOOLS_MANIFEST,
+                "LEGION_TOOLS_MANIFEST": f"{tools_root(backend)}/manifest.json",
             },
             extra_allowed_hosts=sorted(
                 {urlsplit(agent_url(u, backend)).hostname for u in inference.endpoints}

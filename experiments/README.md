@@ -12,7 +12,7 @@ needs, what it costs and how to launch it.
 - [mini-swarm](mini-swarm/README.md): three agents greet each other on a Space board, each in an HF Sandbox.
 - [programbench](programbench/README.md): a serial agent and a team sharing one repository reconstruct the 160 ProgramBench programs whose oracle scores at least 0.95, scored by each task's hidden-test pass rate.
 - [pybot](pybot/README.md): a swarm in ten lanes builds a Python chatbot through pull requests, on HF Jobs.
-- [s3-aggregation](s3-aggregation/team.yaml): agents each hold a private number and list the team's numbers in order ([docs](../docs/tasks.md#s3-aggregation)).
+- [s3-aggregation](s3-aggregation/README.md): agents each hold a private number and list the team's numbers in order ([docs](../docs/tasks.md#s3-aggregation)).
 - [s3-maze](s3-maze/README.md): serial, independent parallel and team search over 32 trees of rooms ([docs](../docs/tasks.md#s3-maze)).
 - [smallmath](smallmath/README.md): parallel, serial and team evaluations of exact-integer math tasks across difficulty levels 1–6, graded offline by each task's Harbor verifier.
 
@@ -70,8 +70,10 @@ workers run ([docs/local.md](../docs/local.md)). A spec has one `environment` bl
 environment:
   backend: podman
 
-# One HF Sandbox (an HF Job) per agent. Needs HF_TOKEN on the workers and a task with a
-# public docker_image; billed to `namespace`, else HF_TOKEN's account.
+# One HF Sandbox (an HF Job) per agent. Needs HF_TOKEN on the workers and a public
+# docker_image with working and Harbor directories writable by an unprivileged UID
+# (mode 1777). Preinstall system dependencies and the harness for restricted access.
+# Billed to `namespace`, else HF_TOKEN's account.
 # environment:
 #   backend: hf-sandbox
 #   flavor: cpu-basic   # HF Jobs hardware; cpu-basic is the default

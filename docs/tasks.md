@@ -184,19 +184,72 @@ unless set explicitly via `[environment.env]`.
   unpacks test assets or runs the suite, so a broken verifier image still scores 0. Validate
   the image with the oracle or a minimal real submission, and check the verifier output shows
   the tests ran.
-- **Restrict the agent phase, not the environment.** `network_mode = "allowlist"` under
-  `[environment]` applies from container start, so it also blocks Harbor's agent setup, such
-  as installing the harness (`nvm` and Pi). Put `network_mode` and `allowed_hosts` under
-  `[agent]` and leave `[environment]` public: Harbor applies the agent's policy after setup,
-  before the first turn, and a backend that can't switch policies after start rejects the
-  task rather than run it unrestricted. Legion adds the inference host and its resources'
-  hosts, such as the board's, itself.
 
-  ```toml
-  [agent]
-  network_mode = "allowlist"
-  allowed_hosts = ["pypi.org", "files.pythonhosted.org"]  # what the task needs
-  ```
+### Network policies
+
+For restricted setup, bake the harness and system dependencies into the image. On
+**all backends**, both workers and standalone Trials skip Harbor's online Pi install
+and set `PI_OFFLINE=1` when `node` is on `PATH`, `pi --version` prints exactly `1.5.0`
+and the task has no MCP servers. Use Node 22.19.0 or newer with
+`@earendil-works/pi-coding-agent@1.5.0`. Offline mode disables automatic network
+activity. Model requests still need access.
+
+For backends that switch policy after setup, such as Podman and Docker, leave
+`[environment]` public if Harbor needs to download the harness. Restrict the agent in
+`task.toml` for its turns. Legion adds the inference and resource hosts, including the board.
+
+```toml
+[agent]
+network_mode = "allowlist"
+allowed_hosts = ["pypi.org", "files.pythonhosted.org"]
+```
+
+**HF Sandbox uses one policy per sandbox from creation through shutdown.** Set it in
+`[environment]` and omit the agent override. For a shared verifier, omit
+`network_mode` and `allowed_hosts` in `[verifier]` and any step overrides. The verifier
+shares the agent's effective policy, including hosts Legion adds at launch. Copying
+the task's allowlist into `[verifier]` leaves out those hosts and Harbor rejects the
+policy change. To run Pi with only the model and resource hosts and grade offline,
+list the files to grade in `artifacts` and use a separate verifier.
+
+```toml
+[environment]
+network_mode = "allowlist"
+allowed_hosts = []
+
+[verifier]
+environment_mode = "separate"
+network_mode = "no-network"
+```
+
+- On HF Sandbox, `public` is the default. `no-network` blocks all outbound connections.
+  A remote model needs egress, so use `allowlist` for its sandbox. Legion adds its hosts
+  to the agent sandbox's allowlist at startup. A shared verifier has that same access.
+  A separate verifier starts in a fresh sandbox. Its `[verifier]` policy replaces the
+  task baseline at creation. Without an override it inherits the original baseline,
+  excluding Legion's agent hosts. An empty effective allowlist blocks all egress.
+  If you define `[verifier.environment]`, set the policy there and omit the phase
+  override. Harbor rejects a policy change after that sandbox starts.
+- Allow exact hostnames, IPv4 or IPv6 addresses and CIDR ranges. Wildcards, URLs and
+  ports are unsupported. [HF Sandbox](https://huggingface.co/docs/huggingface_hub/en/concepts/sandbox#network-policies)
+  resolves names once at startup and allows TCP to those addresses on any port.
+  The limit is 1,024 rules after resolution.
+- On HF Sandbox, `no-network` also blocks loopback. With `allowlist`, include
+  `127.0.0.1` in `allowed_hosts` to reach a local IPv4 TCP server. Otherwise the
+  connection fails with `EACCES`. Docker and Podman retain the loopback interface
+  with networking disabled.
+- Legion currently cannot run Pi tasks with MCP servers on any backend. Harbor
+  0.25.0's MCP adapter rejects Legion's pinned Pi 1.5.0. Even with a compatible Pi,
+  MCP uses Harbor's online installer, which needs public setup for curl, nvm and npm.
+  HF Sandbox cannot combine public setup with a restricted agent.
+- Even with public access, HF Sandbox runs setup, file transfers and commands under
+  one unprivileged UID (`>= 20000`, `HOME=/sbx/home`). Omit `user` in `[agent]`,
+  `[verifier]` and step overrides. `"root"` and `0` select the sandbox user without
+  granting root privileges. Legion rejects other accounts before startup.
+- Provide Bash, GNU tar, gzip and Python 3 for Legion's tools, installed under
+  `/sbx/home`. Create the workdir, `/logs`, `/installed-agent` and, for uploaded
+  tests, `/tests`. Make these directories world-writable with the sticky bit
+  (mode `1777`) so the image works with any assigned UID.
 
 ## Grade in the verifier
 
@@ -243,9 +296,9 @@ JUDGE_API_KEY = "${JUDGE_API_KEY}"  # read from the environment Harbor runs in
 
 Upstream judge adapters mostly use shared mode and a public network ([omnimath][h-omnimath]):
 the verifier then runs in the agent's container with open egress. We recommend separate and
-allowlist instead, so nothing the agent left behind can reach the judge key. Harbor 0.25.0,
-Legion's pin, enforces `allowlist` on the `podman`, `docker` and `e2b` backends; `hf-sandbox`
-rejects it.
+allowlist instead, so nothing the agent left behind can reach the judge key. On
+`hf-sandbox`, the separate verifier above starts with just the judge's allowlist
+(see [Network policies](#network-policies)).
 
 References, pinned to Harbor 0.25.0 (`fdba28f`), the version Legion runs:
 
@@ -381,8 +434,8 @@ workers:
 Harbor treats as sensitive are refused: those containing `KEY`, `TOKEN` (but not `TOKENS`),
 `SECRET`, `PASSWORD`, `CREDENTIAL` or `AUTH`. An `[environment.env]` secret goes in the worker
 host's environment instead: on Slurm add `NAME=value` to `run.env`, which every worker job
-sources ([Slurm](slurm.md)). The [pybot spec](../experiments/pybot/team.yaml) is a working
-example. `[verifier.env]` works differently: see below.
+sources ([Slurm](slurm.md)). The [pybot spec](../experiments/pybot/team.yaml) illustrates
+`workers.env`.
 
 `[verifier.env]` is resolved once, when the verifier runs, and only through the names the spec
 lists in `task.secrets`:

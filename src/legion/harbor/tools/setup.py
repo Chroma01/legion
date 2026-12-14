@@ -4,8 +4,10 @@ import asyncio
 
 from harbor.trial.hooks import TrialEvent
 
-TOOLS_ROOT = "/opt/legion-tools"
-TOOLS_MANIFEST = f"{TOOLS_ROOT}/manifest.json"
+
+def tools_root(backend):
+    # sbx-server 0.9 runs even setup as an unprivileged user, with ~/.local/bin on PATH.
+    return "/sbx/home/legion-tools" if backend == "hf-sandbox" else "/opt/legion-tools"
 
 
 def attach_tool_setup(trial, bundle):
@@ -19,12 +21,15 @@ def attach_tool_setup(trial, bundle):
             environment = trial.agent_environment
             agent = trial.agent
             await agent.ensure_system_dependencies(environment, ("python3",))
-            await environment.upload_file(bundle.archive, "/opt/legion-tools.tar.gz")
+            backend = trial.config.environment.type
+            root = tools_root(backend)
+            bindir = "/sbx/home/.local/bin" if backend == "hf-sandbox" else "/usr/local/bin"
+            await environment.upload_file(bundle.archive, f"{root}.tar.gz")
             await agent.exec_as_root(
                 environment,
-                f"mkdir -p {TOOLS_ROOT} && python3 -m tarfile -e /opt/legion-tools.tar.gz {TOOLS_ROOT} "
-                f"&& chmod -R a+rX {TOOLS_ROOT} "
-                f"&& ln -sf {TOOLS_ROOT}/bin/legion-tool /usr/local/bin/legion-tool",
+                f"mkdir -p {root} {bindir} && python3 -m tarfile -e {root}.tar.gz {root} "
+                f"&& chmod -R a+rX {root} "
+                f"&& ln -sf {root}/bin/legion-tool {bindir}/legion-tool",
                 timeout_sec=60,
             )
             await agent.exec_as_agent(

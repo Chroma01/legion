@@ -2,6 +2,19 @@
 
 Spec changes that need you to edit a spec or a stored swarm, newest first.
 
+## 2026-12-14 · HF Sandbox images and users
+
+`huggingface_hub>=2.7.0` brings [sbx-server 0.9.0](https://github.com/huggingface/sandbox-server/releases/tag/v0.9.0).
+HF Sandbox runs setup, commands and file transfers under an unprivileged UID
+(`>= 20000`, `HOME=/sbx/home`) even with public networking. The HF Sandbox experiments
+in this repository pin updated task revisions with compatible images.
+
+For custom tasks, preinstall system dependencies and harnesses in a public image.
+For Pi, put Node 22.19.0 or newer and `@earendil-works/pi-coding-agent@1.5.0` on
+`PATH`. Create the workdir, `/logs`, `/installed-agent` and `/tests` with mode `1777`.
+Omit user overrides. `"root"` and `0` select the same unprivileged sandbox user.
+Pin the image by digest and update `task.revision`. See [Network policies](tasks.md#network-policies).
+
 ## 2026-12-07 · `legion export` options
 
 `legion export` now takes five options ([export](export.md)):

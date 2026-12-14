@@ -34,8 +34,8 @@ time (the world stops it); `-e ANT_STOP_AFTER_S=<s>` on the world job overrides 
 | Gemini 4 Hydrogen (below) | 50 | 50 | 150 |
 | Gemini 4 Neon (below) | 15 | 100 | - |
 
-Each agent is a Trial of the task in its own HF Sandbox (`python:3.12-slim`), with one worker
-and the controller on HF Jobs (`compute: hf-jobs`). Agents call AntBench's routes
+Each agent runs a Trial in its own HF Sandbox with Pi preinstalled. One worker and
+the controller run on HF Jobs (`compute: hf-jobs`). Agents call AntBench's routes
 (`observe`, `ready`, `action`; `advertise` with comms, below) with the `world.*` tools through the worker's
 gateway, which adds each agent's own ant credential (docs/world.md, "Env worlds"), so sandboxes
 hold neither an ant credential nor a key. The world runs in one trusted CPU job on port 8000 in
