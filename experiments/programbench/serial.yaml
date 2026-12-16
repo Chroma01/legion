@@ -1,6 +1,8 @@
 # One agent on one ProgramBench task. What it needs and how to launch: README.md.
 name: serial
 mode: serial
+snapshot_interval_s: 600
+snapshot_exclude: [executable]
 model: Qwen/Qwen3.5-9B
 naming: consecutive-id
 inference:
